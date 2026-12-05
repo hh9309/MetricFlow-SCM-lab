@@ -1,0 +1,6 @@
+{
+  "name": "MetricFlow SCM — 供应链绩效罗盘",
+  "description": "以统一指标口径引擎、逐层根因下钻与 CAPA 改善闭环为核心的供应链绩效管理平台。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
