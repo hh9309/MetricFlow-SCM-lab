@@ -12,6 +12,35 @@ const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+let cachedPythonCmd: string | null = null;
+let pythonProbe: Promise<string> | null = null;
+
+/** 跨平台解析可用的 Python 3 解释器（Windows 通常只有 python，没有 python3） */
+async function resolvePythonCommand(): Promise<string> {
+  if (cachedPythonCmd) return cachedPythonCmd;
+  if (!pythonProbe) {
+    pythonProbe = (async () => {
+      const candidates = process.platform === 'win32' ? ['python', 'python3', 'py'] : ['python3', 'python'];
+      for (const cmd of candidates) {
+        try {
+          await execFileAsync(cmd, ['--version'], { timeout: 5000 });
+          cachedPythonCmd = cmd;
+          return cmd;
+        } catch {
+          // try next candidate
+        }
+      }
+      throw new Error('未找到可用的 Python 3 解释器，请安装 Python 3 并确保 python / python3 在 PATH 中。');
+    })();
+  }
+  try {
+    return await pythonProbe;
+  } catch (err) {
+    pythonProbe = null;
+    throw err;
+  }
+}
+
 const app = express();
 app.use(express.json({ limit: '2mb' }));
 
@@ -194,6 +223,15 @@ app.post('/api/python/run', async (req, res) => {
     return res.status(400).json({ error: '缺少可执行的 Python 代码。' });
   }
 
+  let pythonCmd: string;
+  try {
+    pythonCmd = await resolvePythonCommand();
+  } catch (err) {
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : '未找到可用的 Python 3 运行环境。',
+    });
+  }
+
   const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const tmpDir = os.tmpdir();
   const pyFile = path.join(tmpDir, `metricflow_${runId}.py`);
@@ -204,7 +242,7 @@ app.post('/api/python/run', async (req, res) => {
     await fs.writeFile(pyFile, code, 'utf8');
     await fs.writeFile(inFile, JSON.stringify(payload ?? {}), 'utf8');
 
-    const { stdout, stderr } = await execFileAsync('python3', [pyFile], {
+    const { stdout, stderr } = await execFileAsync(pythonCmd, [pyFile], {
       timeout: 6000,
       maxBuffer: 1024 * 1024,
       env: {

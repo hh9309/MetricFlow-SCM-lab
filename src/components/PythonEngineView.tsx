@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Download, Loader2, Play, RotateCcw, Terminal } from 'lucide-react';
+import { Check, Copy, Download, Info, Loader2, Play, RotateCcw, Terminal } from 'lucide-react';
 import { computeCompositeScore, computeKpiSummary } from '../utils/scmEngine';
+import { runPythonLocally } from '../utils/pythonRunner';
+import type { PythonRunOutput, PythonScriptTab } from '../utils/pythonRunner';
 import type { ScmCaseStudy, ScmRecord, ScmWeights, SlicerState } from '../types/scm';
 
 interface PythonEngineViewProps {
@@ -10,25 +12,7 @@ interface PythonEngineViewProps {
   slicer: SlicerState;
 }
 
-type ScriptTab = 'core' | 'attribution' | 'sensitivity';
-
-interface PythonChartBar {
-  label: string;
-  actual: number;
-  target: number;
-  unit?: string;
-}
-
-interface PythonRunOutput {
-  title: string;
-  xAxisLabel: string;
-  yAxisLabel: string;
-  legendPrimary: string;
-  legendSecondary: string;
-  bars: PythonChartBar[];
-  tableHeaders: string[];
-  tableRows: Array<Array<string | number>>;
-}
+type ScriptTab = PythonScriptTab;
 
 const PYTHON_MODULES: Record<
   ScriptTab,
@@ -464,6 +448,8 @@ export function PythonEngineView({
 
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
+  const [runNotice, setRunNotice] = useState<string | null>(null);
+  const [runMode, setRunMode] = useState<'server' | 'browser' | null>(null);
   const [stdout, setStdout] = useState<string>('');
   const [outputData, setOutputData] = useState<PythonRunOutput | null>(null);
 
@@ -490,6 +476,33 @@ export function PythonEngineView({
   const handleRunCode = async () => {
     setRunning(true);
     setRunError(null);
+    setRunNotice(null);
+
+    const runInBrowser = () => {
+      const local = runPythonLocally(activeTab, {
+        waiverMode: slicer.waiverMode,
+        targets: activeCase.targets,
+        weights,
+        baseline: {
+          otif: baseSummary.otif,
+          dio: baseSummary.dio,
+          otd: baseSummary.otd,
+          ppm: baseSummary.ppm,
+          costRatio: baseSummary.costRatio,
+        },
+        records: filteredRecords,
+      });
+      setStdout(local.stdout);
+      setOutputData(local.result);
+      setRunMode('browser');
+      setRunNotice(
+        '当前环境未检测到 Python 执行服务（静态部署），已自动切换为浏览器内置核算内核，按默认脚本口径完成核算。' +
+          (currentCode !== PYTHON_MODULES[activeTab].code
+            ? ' 您已修改脚本内容，自定义 Python 代码需在本地 npm run dev 环境执行，此处仍按默认脚本逻辑核算。'
+            : '')
+      );
+    };
+
     try {
       const res = await fetch('/api/python/run', {
         method: 'POST',
@@ -511,14 +524,26 @@ export function PythonEngineView({
           },
         }),
       });
+
+      // 静态托管（如 GitHub Pages）会返回 HTML 页面，直接 res.json() 会抛 Unexpected token '<'
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) {
+        runInBrowser();
+        return;
+      }
+
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || '运行 Python 脚本失败');
+        setRunMode(null);
+        setRunError(data.error || '运行 Python 脚本失败');
+        return;
       }
       setStdout(data.stdout || '执行完成，无标准输出。');
       setOutputData((data.result as PythonRunOutput) || null);
-    } catch (err) {
-      setRunError(err instanceof Error ? err.message : '执行失败');
+      setRunMode('server');
+    } catch {
+      // 网络不可达或响应非 JSON 时回退到浏览器内置核算内核
+      runInBrowser();
     } finally {
       setRunning(false);
     }
@@ -528,6 +553,8 @@ export function PythonEngineView({
     setStdout('');
     setOutputData(null);
     setRunError(null);
+    setRunNotice(null);
+    setRunMode(null);
   }, [activeTab, activeCase.id]);
 
   const handleCopy = () => {
@@ -643,10 +670,21 @@ export function PythonEngineView({
                 <Terminal className="w-4 h-4 text-[#0F766E]" />
                 <span>代码运行输出窗口（Output Console）</span>
               </div>
-              <span className="text-xs text-slate-400 font-mono-num">
-                Python 3.11 · 样本 {filteredRecords.length} 笔
+              <span
+                className={`text-xs font-mono-num ${
+                  runMode === 'browser' ? 'text-amber-600' : 'text-slate-400'
+                }`}
+              >
+                {runMode === 'browser' ? '浏览器内置内核' : 'Python 3.11'} · 样本 {filteredRecords.length} 笔
               </span>
             </div>
+
+            {runNotice && (
+              <div className="mt-3 p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-800 flex items-start gap-2">
+                <Info className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                <span className="leading-relaxed">{runNotice}</span>
+              </div>
+            )}
 
             {runError && (
               <div className="mt-3 p-3 bg-rose-50 border border-rose-200 rounded text-xs font-mono-num text-[#991B1B] whitespace-pre-wrap">
@@ -656,7 +694,7 @@ export function PythonEngineView({
 
             {!stdout && !outputData && !runError ? (
               <div className="py-10 text-center text-xs text-slate-400">
-                点击右上角「运行代码」，将在容器内调用 Python 3 实时执行上方脚本并渲染输出图表、统计表与终端日志。
+                点击右上角「运行代码」，将在容器内调用 Python 3 实时执行上方脚本并渲染输出图表、统计表与终端日志；静态部署环境自动切换为浏览器内置核算内核。
               </div>
             ) : (
               <div className="mt-4 space-y-4">
